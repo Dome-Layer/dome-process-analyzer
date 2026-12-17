@@ -7,7 +7,7 @@ Two consumers share one store:
    bucketed by client IP. Configured via ``_LIMITS`` below.
 
 2. Route handlers: call :func:`check_rate_limit` directly when they need
-   auth-aware buckets (e.g. anonymous-IP vs authenticated-user hourly caps).
+   auth-aware buckets (the hourly cap per user).
    The shared singleton is exposed via :func:`get_store`.
 
 The store is in-process memory, so limits are per replica and reset on every
