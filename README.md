@@ -27,7 +27,7 @@ Submit any business process in plain language and receive:
 - **Mermaid flowchart** — auto-generated process diagram
 - **Clarifying questions** — when the description is ambiguous, the tool surfaces the gaps and lets you refine the analysis
 
-Analyses are anonymous by default. Sign in with a magic link to save results to your account.
+Sign in with a magic link to run an analysis. Nothing is stored unless you save it to your account.
 
 ---
 
