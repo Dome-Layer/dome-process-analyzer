@@ -46,7 +46,7 @@ docker run -p 8000:8000 --env-file .env dome-process-analyzer
 
 - **LLM Abstraction**: All LLM calls go through `LLMProvider` ABC. Provider selected via `LLM_PROVIDER` env var.
 - **Zero Data Retention**: Process descriptions are never persisted. Unsaved analyses live in an in-memory TTL cache (1 hour). Full data is only stored on explicit user save with consent.
-- **Anonymous Use**: Initial analysis requires no authentication. A session token is issued for subsequent refinement. Saving requires Supabase auth.
+- **Sign-in required**: Every analysis route requires Supabase auth. A session token is also issued for subsequent refinement.
 - **Governance Events**: Every analysis emits a `GovernanceEvent` logging metadata (never content).
 - **Structured Logging**: JSON logs in production, pretty-printed in development via `structlog`.
 
@@ -57,10 +57,9 @@ Two layers protect `POST /api/v1/analysis` from cost-burn abuse. Both share a si
 | Layer | Window | Limit | Bucket |
 |-------|--------|-------|--------|
 | Burst (middleware, all callers) | 60s | 10 requests | per IP |
-| Hourly cap, anonymous | 3600s | `ANALYSIS_HOURLY_ANON_LIMIT` (default 3) | per IP |
-| Hourly cap, authenticated | 3600s | `ANALYSIS_HOURLY_AUTH_LIMIT` (default 30) | per user |
+| Hourly cap | 3600s | `ANALYSIS_HOURLY_AUTH_LIMIT` (default 30) | per user |
 
-The hourly window is enforced inside the route handler so it can see the auth state; missing-header callers fall through to the anonymous bucket, but a malformed/expired bearer token raises `401` rather than silently demoting. Both limiters fail open on unexpected store errors so the limiter cannot 500 the endpoint.
+The hourly window is enforced inside the route handler so it can count per user; a missing, malformed or expired bearer token raises `401`. Both limiters fail open on unexpected store errors so the limiter cannot 500 the endpoint.
 
 Successful responses include `X-RateLimit-Limit`/`X-RateLimit-Remaining` (burst window) and `X-RateLimit-Hourly-Limit`/`X-RateLimit-Hourly-Remaining` (hourly window). 429 responses also carry `Retry-After`.
 

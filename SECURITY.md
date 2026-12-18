@@ -21,7 +21,6 @@ In scope:
 
 Out of scope:
 - Brute-force findings against the demo deployment without proof of business impact
-- Reports targeting the deliberately anonymous `POST /api/v1/analysis` endpoint that show only that anonymous use is allowed (this is documented intentional behaviour, rate-limited at 10 req/60s per IP)
 - Vulnerabilities in unsupported deployment modes (Azure tenant / air-gapped — these LLM providers are stubs and documented as `NotImplementedError`)
 
 ## Secrets handling

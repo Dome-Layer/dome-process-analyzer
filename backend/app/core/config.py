@@ -35,7 +35,6 @@ class Settings(BaseSettings):
 
     # Hourly cost-cap on /api/v1/analysis. The middleware-level burst limit
     # (10/60s) is independent of these and applies to everyone.
-    analysis_hourly_anon_limit: int = 3
     analysis_hourly_auth_limit: int = 30
     analysis_hourly_window_seconds: int = 3600
 
@@ -43,6 +42,8 @@ class Settings(BaseSettings):
         "env_file": ".env",
         "env_file_encoding": "utf-8",
         "case_sensitive": False,
+        # A local .env may still hold a setting that was since removed.
+        "extra": "ignore",
     }
 
     @model_validator(mode="after")

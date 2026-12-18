@@ -4,10 +4,9 @@ from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.api.auth import get_current_user_optional
+from app.api.auth import get_current_user
 from app.core import limiter
 from app.main import app
 from app.models.schemas import ProcessAnalysis
@@ -32,13 +31,13 @@ def _isolated_rate_limit_store(monkeypatch):
 
 
 @pytest.fixture
-def _override_optional_auth_as_user():
-    """Force ``get_current_user_optional`` to return a fixed authenticated user
+def _signed_in():
+    """Force ``get_current_user`` to return a fixed authenticated user
     for the duration of a test, bypassing the Supabase round-trip."""
     fake_user = {"user_id": "test-user-id", "email": "test@example.com"}
-    app.dependency_overrides[get_current_user_optional] = lambda: fake_user
+    app.dependency_overrides[get_current_user] = lambda: fake_user
     yield fake_user
-    app.dependency_overrides.pop(get_current_user_optional, None)
+    app.dependency_overrides.pop(get_current_user, None)
 
 
 # -- Fixtures / Helpers -------------------------------------------------------
@@ -137,7 +136,7 @@ def test_health_check():
 # -- POST /api/v1/analysis ---------------------------------------------------
 
 
-def test_create_analysis_validation_error():
+def test_create_analysis_validation_error(_signed_in):
     """Description too short should return 422."""
     response = client.post(
         "/api/v1/analysis",
@@ -147,7 +146,7 @@ def test_create_analysis_validation_error():
 
 
 @patch("app.services.analysis.AnalysisService.run")
-def test_create_analysis_success(mock_run):
+def test_create_analysis_success(mock_run, _signed_in):
     """Successful analysis should return 201 with analysis data."""
     fake_analysis_dict = _make_fake_analysis()
     fake_analysis = ProcessAnalysis.model_validate(fake_analysis_dict)
@@ -199,8 +198,8 @@ def test_list_analyses_no_auth():
 # -- POST /api/v1/analysis/{id}/refine (without session token) ----------------
 
 
-def test_refine_analysis_no_session_token():
-    """Refining without X-Session-Token should return 401."""
+def test_refine_analysis_no_session_token(_signed_in):
+    """Refining without X-Session-Token should return 401, signed in or not."""
     response = client.post(
         "/api/v1/analysis/some-id/refine",
         json={"answers": [{"question_id": "q1", "answer": "test answer"}]},
@@ -245,27 +244,36 @@ def _success_mock():
 
 
 @patch("app.services.analysis.AnalysisService.run")
-def test_create_analysis_anonymous_hourly_cap(mock_run):
-    """Anonymous IP gets 3 successful POSTs/hour, then 429."""
-    mock_run.return_value = _success_mock()
-    headers = {"X-Forwarded-For": "9.9.9.9"}
+def test_create_analysis_needs_sign_in(mock_run):
+    """No Authorization header: refused, and no analysis is started."""
+    r = client.post("/api/v1/analysis", json=_analysis_payload())
+    assert r.status_code == 401
+    mock_run.assert_not_called()
 
-    for i in range(3):
-        r = client.post("/api/v1/analysis", json=_analysis_payload(), headers=headers)
-        assert r.status_code == 201, f"Request {i + 1} unexpectedly rejected"
-        assert r.headers["X-RateLimit-Hourly-Limit"] == "3"
 
-    r = client.post("/api/v1/analysis", json=_analysis_payload(), headers=headers)
-    assert r.status_code == 429
-    assert r.headers["X-RateLimit-Hourly-Limit"] == "3"
-    assert r.headers["X-RateLimit-Hourly-Remaining"] == "0"
-    assert r.headers["Retry-After"] == "3600"
-    assert "Hourly limit exceeded" in r.json()["detail"]
+@patch("app.services.analysis.AnalysisService.refine")
+def test_refine_needs_sign_in(mock_refine):
+    """A session token alone is not enough to refine."""
+    r = client.post(
+        "/api/v1/analysis/some-id/refine",
+        json={"answers": [{"question_id": "q1", "answer": "test answer"}]},
+        headers={"X-Session-Token": "some-token"},
+    )
+    assert r.status_code == 401
+    mock_refine.assert_not_called()
 
 
 @patch("app.services.analysis.AnalysisService.run")
-def test_create_analysis_authenticated_higher_cap(mock_run, _override_optional_auth_as_user):
-    """Authenticated users get 30/hour; the 31st request is 429."""
+def test_create_analysis_records_the_user(mock_run, _signed_in):
+    mock_run.return_value = _success_mock()
+    r = client.post("/api/v1/analysis", json=_analysis_payload())
+    assert r.status_code == 201
+    assert mock_run.call_args.kwargs["user_id"] == _signed_in["user_id"]
+
+
+@patch("app.services.analysis.AnalysisService.run")
+def test_create_analysis_hourly_cap(mock_run, _signed_in):
+    """A signed-in user gets 30/hour; the 31st request is 429."""
     mock_run.return_value = _success_mock()
     headers = {"X-Forwarded-For": "8.8.8.8", "Authorization": "Bearer test-token"}
 
@@ -286,7 +294,7 @@ def test_create_analysis_authenticated_higher_cap(mock_run, _override_optional_a
 
 
 @patch("app.services.analysis.AnalysisService.run")
-def test_burst_limit_still_fires_for_authenticated_user(mock_run, _override_optional_auth_as_user):
+def test_burst_limit_still_fires_for_authenticated_user(mock_run, _signed_in):
     """The middleware-level burst limit (10/60s/IP) applies regardless of
     auth state. Sending 11 fast requests as an authenticated user from a
     single IP produces an 11th 429 with the burst-window headers, NOT the
@@ -306,37 +314,15 @@ def test_burst_limit_still_fires_for_authenticated_user(mock_run, _override_opti
     assert r.headers["Retry-After"] == "60"
 
 
-def test_invalid_bearer_token_raises_401():
-    """A malformed/expired bearer token must raise 401, not silently demote
-    the caller to the 3/hr anonymous bucket."""
-
-    def _raise_401():
-        raise HTTPException(status_code=401, detail="Invalid or expired token.")
-
-    app.dependency_overrides[get_current_user_optional] = _raise_401
-    try:
-        r = client.post(
-            "/api/v1/analysis",
-            json=_analysis_payload(),
-            headers={"Authorization": "Bearer garbage", "X-Forwarded-For": "6.6.6.6"},
-        )
-        assert r.status_code == 401
-    finally:
-        app.dependency_overrides.pop(get_current_user_optional, None)
-
-
 @patch("app.services.analysis.AnalysisService.run")
-def test_create_analysis_no_auth_header_uses_anon_bucket(mock_run):
-    """A single anonymous request succeeds and reports the 3/hr anon limit."""
-    mock_run.return_value = _success_mock()
+def test_invalid_bearer_token_raises_401(mock_run):
     r = client.post(
         "/api/v1/analysis",
         json=_analysis_payload(),
-        headers={"X-Forwarded-For": "5.5.5.5"},
+        headers={"Authorization": "Bearer garbage", "X-Forwarded-For": "6.6.6.6"},
     )
-    assert r.status_code == 201
-    assert r.headers["X-RateLimit-Hourly-Limit"] == "3"
-    assert r.headers["X-RateLimit-Hourly-Remaining"] == "2"
+    assert r.status_code == 401
+    mock_run.assert_not_called()
 
 
 # -- Low-confidence clarifying-question invariant -----------------------------
@@ -519,7 +505,7 @@ def test_refine_keeps_the_language_of_the_analysis(monkeypatch):
     assert analysis_cache.get(resp.analysis_id)["output_language"] == "nl"
 
 
-def test_unsupported_output_language_is_rejected():
+def test_unsupported_output_language_is_rejected(_signed_in):
     response = client.post(
         "/api/v1/analysis",
         json={"description": "x" * 60, "output_language": "fr"},
