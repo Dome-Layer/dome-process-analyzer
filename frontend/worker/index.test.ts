@@ -22,6 +22,11 @@ describe('tool Worker', () => {
     expect(shellFor('/saved')).toBeUndefined()
   })
 
+  it("leaves the list page's own payloads alone, so Next's router does not ask for them without end", () => {
+    expect(shellFor('/saved/__next._tree.txt')).toBeUndefined()
+    expect(shellFor('/saved/__next.saved.__PAGE__.txt')).toBeUndefined()
+  })
+
   it('proxies the API and nothing else', () => {
     expect(isProxied('/api/v1/analysis')).toBe(true)
     expect(isProxied('/saved')).toBe(false)
