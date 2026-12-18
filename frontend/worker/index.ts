@@ -47,6 +47,10 @@ export function makeNonce(): string {
  * client-navigation payloads follow: `/dashboard/abc.txt` gets `/dashboard/_.txt`, and
  * `/dashboard/abc/__next._tree.txt` gets `/dashboard/_/__next._tree.txt`. `$` in Next's payload
  * names is percent-encoded, as Cloudflare stores it (the raw form answers with a redirect).
+ *
+ * A list page's own payloads sit under the same prefix: `/dashboard/__next._tree.txt` belongs to
+ * `/dashboard`, not to a record with that id. They are served as they are. Answered with the shell's
+ * payload, Next's router rejects them and asks again without end, dozens of times a second.
  */
 export function shellFor(pathname: string): string | undefined {
   for (const { prefix, shell } of SHELL_ROUTES) {
@@ -55,6 +59,7 @@ export function shellFor(pathname: string): string | undefined {
     const slash = rest.indexOf('/')
     const segment = slash === -1 ? rest : rest.slice(0, slash)
     const tail = slash === -1 ? '' : rest.slice(slash)
+    if (segment.startsWith('__next.')) return undefined
     const payload = segment.endsWith('.txt') ? '.txt' : ''
     return (shell + payload + tail).replace(/\$/g, '%24')
   }
